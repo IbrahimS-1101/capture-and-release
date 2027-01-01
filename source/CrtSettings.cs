@@ -26,6 +26,11 @@ public sealed class CrtSettings
     public static CrtSettings Parse(string json)=>new(JsonNode.Parse(json)!.AsObject());
     public CrtSettings Clone()=>new((JsonObject)values.DeepClone());
     public string Json()=>values.ToJsonString(new System.Text.Json.JsonSerializerOptions{WriteIndented=true});
+    // The optional key is absent in legacy handoff and saved preset files.
+    public bool SmoothRaster {
+        get=>values["smoothRaster"]?.GetValue<bool>()??false;
+        set{if(value)values["smoothRaster"]=true;else values.Remove("smoothRaster");}
+    }
     public bool Enabled(string effect)=>values[effect+"Enabled"]!.GetValue<bool>();
     public void Enable(string effect,bool value)=>values[effect+"Enabled"]=value;
     public double Number(CrtField f)=>f.Index<0?values[f.Key]!.GetValue<double>():values[f.Key]![f.Index]!.GetValue<double>();
@@ -33,6 +38,11 @@ public sealed class CrtSettings
     public void Validate()
     {
         var expected=Fields.Select(f=>f.Key).Concat(Effects.Select(e=>e+"Enabled")).ToHashSet();
+        if(values.ContainsKey("smoothRaster")){
+            if(values["smoothRaster"] is not JsonValue flag || !flag.TryGetValue<bool>(out _))
+                throw new ArgumentException("Smooth patterns must be true or false.");
+            expected.Add("smoothRaster");
+        }
         if(!expected.SetEquals(values.Select(v=>v.Key)))throw new ArgumentException("Settings contain missing or unknown fields.");
         foreach(var e in Effects)if(values[e+"Enabled"] is not JsonValue v || !v.TryGetValue<bool>(out _))throw new ArgumentException("Effect switches must be true or false.");
         foreach(var key in new[]{"sourceSize","contentRect","curvatureAmount","bloomRadius"})
@@ -51,6 +61,7 @@ public sealed class CrtSettings
             else if(pair.Value is JsonValue v && v.TryGetValue<bool>(out var b))lines.Add($"const bool {pair.Key} = {(b?"true":"false")};");
             else lines.Add($"const float {pair.Key} = {Float(pair.Value!.GetValue<double>())};");
         }
+        if(!values.ContainsKey("smoothRaster"))lines.Add("const bool smoothRaster = false;");
         string body=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"shaders","crt.frag"));body=body[body.IndexOf("bool outside",StringComparison.Ordinal)..];
         body=body.Replace("void main() {","vec4 hook() {\n    vec2 uv = HOOKED_pos;").Replace("texture2D(frame,","HOOKED_tex(");
         body=Regex.Replace(body,@"gl_FragColor = ([^;]+);\s*return;","return $1;").Replace("gl_FragColor =","return");

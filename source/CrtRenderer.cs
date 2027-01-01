@@ -93,13 +93,30 @@ public static class CrtRenderer
     }
     public static async Task RenderEditedAsync(string input,string output,CrtSource source,CrtSettings settings,VideoFilterKind filter,VideoEditOptions edit,string work,CancellationToken token)
     {
-        bool crt=filter==VideoFilterKind.Crt;
-        if(crt)await File.WriteAllTextAsync(Path.Combine(work,"effect.hook"),settings.Clone().Hook(),token);
+        var effect=VideoEffects.Prepare(filter,settings,edit.Palette,edit.Analog,edit.Tube,edit.Dimensions(source.Width,source.Height).Height);
+        await effect.WriteAsync(work,token);
         var args=new List<string>{"-hide_banner","-loglevel","error","-n"};
-        if(crt)args.AddRange(new[]{"-init_hw_device","vulkan=vk:0","-filter_hw_device","vk"});
-        args.AddRange(new[]{"-i",input,"-vf",edit.VisualFilter(source.Width,source.Height,crt),"-frames:v","1","-update","1",output});
+        effect.AddDevice(args);
+        args.AddRange(new[]{"-i",input,"-vf",edit.VisualFilter(source.Width,source.Height,effect),"-frames:v","1","-update","1",output});
         var result=await RunAsync(Recorder.Ffmpeg,args,work,token);
-        if(result.Code!=0||!File.Exists(output))throw new IOException("Preview failed. "+(crt?"CRT requires a Vulkan-capable GPU/driver. ":"")+result.Error);
+        if(result.Code!=0||!File.Exists(output))throw new IOException("Preview failed. "+(effect.Hook!=null?VideoEffects.Name(filter)+" requires a Vulkan-capable GPU/driver. ":"")+result.Error);
+    }
+    // Decode once and keep the same source timestamp on both preview branches.
+    internal static async Task AnalogPreviewAsync(CrtSource source,double time,string raw,string resultPath,
+        CrtSettings settings,VideoFilterKind kind,VideoEditOptions edit,string work,CancellationToken token)
+    {
+        var effect=VideoEffects.Prepare(kind,settings,null,edit.Analog);
+        await effect.WriteAsync(work,token);
+        var args=new List<string>{"-hide_banner","-loglevel","error","-n"};
+        effect.AddDevice(args);
+        string graph="[0:v:0]trim=start="+time.ToString("0.000000",CultureInfo.InvariantCulture)+
+            ",format=rgb24,split[raw][src];[src]"+edit.VisualFilter(source.Width,source.Height,effect)+"[out]";
+        args.AddRange(new[]{"-copyts","-start_at_zero","-i",source.Path,"-filter_complex",graph});
+        foreach(var (label,path) in new[]{("[raw]",raw),("[out]",resultPath)})
+            args.AddRange(new[]{"-map",label,"-frames:v","1","-update","1",path});
+        var result=await RunAsync(Recorder.Ffmpeg,args,work,token);
+        if(result.Code!=0||!File.Exists(raw)||!File.Exists(resultPath))
+            throw new IOException("Could not preview "+VideoEffects.Name(kind)+". Check Vulkan support and the selected frame. "+result.Error);
     }
     public static Bitmap ReadBitmap(string file){using var image=Image.FromFile(file);return new Bitmap(image);}
 }

@@ -10,6 +10,7 @@ uniform vec2 inputSize;            // Actual texture dimensions, in pixels.
 uniform vec2 sourceSize;           // Original game dimensions; <=0 uses input picture size.
 uniform vec4 contentRect;          // Picture x, y, width, height in normalized texture coords.
 
+uniform bool smoothRaster;         // Optional sampling improvements for the editor.
 uniform bool curvatureEnabled;
 uniform vec2 curvatureAmount;      // Direct coefficients, NOT the old denominator of 7.
 uniform float curvatureScale;     // 1 = no extra shrink; >1 shrinks to expose corners.
@@ -49,12 +50,23 @@ void main() {
     }
 
     vec2 pictureUV = screenUV;
+    vec2 resolution = max(inputSize * contentRect.zw, vec2(1.0));
+    float coverage = 1.0;
+    float lineScale = 1.0;
     // No geometry or scale adjustment at all when curvature is disabled or zero.
     if (curvatureEnabled && max(curvatureAmount.x, curvatureAmount.y) > 0.0) {
         vec2 p = screenUV * 2.0 - 1.0;
         p = (p + p * p.yx * p.yx * max(curvatureAmount, vec2(0.0))) * curvatureScale;
         pictureUV = p * 0.5 + 0.5;
-        if (outside(pictureUV)) {
+        if (smoothRaster) {
+            // Approximate each curved edge's coverage inside this pixel.
+            vec2 edge = min(pictureUV, 1.0-pictureUV) * resolution;
+            vec2 fraction = clamp(edge + 0.5, 0.0, 1.0);
+            coverage = fraction.x * fraction.y;
+            float x = screenUV.x * 2.0 - 1.0;
+            lineScale = curvatureScale * (1.0 + curvatureAmount.y * x * x);
+        }
+        if (coverage <= 0.0 || (!smoothRaster && outside(pictureUV))) {
             gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
             return;
         }
@@ -82,6 +94,18 @@ void main() {
         float beginFade = clamp(scanlineFadeStart, 0.0, 0.499);
         float endFade = clamp(scanlineFadeEnd, beginFade + 0.001, 0.5);
         float fade = smoothstep(beginFade, endFade, distanceFromCenter);
+        if (smoothRaster) {
+            // Integrate the dark band over one pixel. Beyond Nyquist use
+            // its mean coverage, avoiding broad false waves as the tube bends.
+            float span = lineScale * scanlineCount / resolution.y;
+            float average = 1.0 - beginFade - endFade;
+            float sum = 0.0;
+            for (int k=0;k<4;k++) {
+                float samplePhase = fract(phase + (float(k)-1.5)*span*0.25);
+                sum += smoothstep(beginFade,endFade,abs(samplePhase-0.5));
+            }
+            fade = mix(sum*0.25,average,smoothstep(0.35,0.58,span));
+        }
         color *= 1.0 - clamp(scanlineStrength, 0.0, 1.0) * fade;
     }
 
@@ -93,6 +117,15 @@ void main() {
         if (phase < 1.0 / 3.0) phosphor = vec3(1.08, 0.88, 0.88);
         else if (phase < 2.0 / 3.0) phosphor = vec3(0.88, 1.08, 0.88);
         else phosphor = vec3(0.88, 0.88, 1.08);
+        if (smoothRaster) {
+            // Blend the nearest stripe boundaries and suppress unresolved RGB patterns.
+            float width = maskColumns / resolution.x;
+            vec3 dist = abs(fract(phase - vec3(1.0,3.0,5.0)/6.0 + 0.5) - 0.5)*3.0;
+            vec3 stripe = clamp((vec3(0.5)-dist)/max(0.001,min(width,1.0))+0.5,0.0,1.0);
+            vec3 filtered = vec3(0.88) + 0.20 * stripe;
+            float unresolved = max(smoothstep(0.85,1.5,width),smoothstep(0.7,1.15,maskRows/resolution.y));
+            phosphor = mix(filtered,vec3(0.88 + 0.20/3.0),unresolved);
+        }
         color *= mix(vec3(1.0), phosphor, clamp(maskStrength, 0.0, 1.0));
     }
 
@@ -109,5 +142,5 @@ void main() {
     }
 
     // Intentional SDR output: no tone mapping, no simulated glass reflections.
-    gl_FragColor = vec4(clamp(color, 0.0, 1.0), original.a);
+    gl_FragColor = vec4(coverage * clamp(color, 0.0, 1.0), original.a);
 }

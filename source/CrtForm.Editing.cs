@@ -9,11 +9,11 @@ public sealed partial class CrtForm
     readonly NumericUpDown originalVolume=Percent(100),addedVolume=Percent(50),audioDelay=AudioSeconds(),fadeIn=AudioSeconds(),fadeOut=AudioSeconds();
     readonly CheckBox muteOriginal=new(){Text="Mute original audio",AutoSize=true};
     readonly Button chooseAudio=new(){Text="Add audio file…",AutoSize=true},listenAudio=new(){Text="Listen to file…",AutoSize=true,Enabled=false},removeAudio=new(){Text="Remove",AutoSize=true};
-    readonly Label audioFile=new(){Text="No added audio",AutoSize=true,MaximumSize=new Size(335,0)},audioSummary=new(){AutoSize=true,MaximumSize=new Size(335,0)};
+    readonly Label audioFile=new(){Text="No added audio",UseMnemonic=false,AutoSize=true,MaximumSize=new Size(335,0)},audioSummary=new(){AutoSize=true,MaximumSize=new Size(335,0)};
     readonly ComboBox mixTrack=new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=132},sizePreset=new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=335},qualityPreset=new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=335};
-    readonly Label outputSummary=new(){AutoSize=true,MaximumSize=new Size(335,0)};
+    readonly Label outputSummary=new(){AutoSize=true,UseMnemonic=false,MaximumSize=new Size(335,0),Margin=new Padding(3,6,3,6)};
     readonly Label sourcePresetHint=new(){Text="Optional preset · choose after opening a source",AutoSize=true,MaximumSize=new Size(325,0),Margin=new Padding(8,0,8,8),ForeColor=Color.DimGray};
-    bool CropOverview=>toolTabs.SelectedTab==cropPage;
+    bool CropOverview=>toolTabs.SelectedTab==cropPage && original.Checked;
     AddedAudioSource? addedAudio;
     bool editingReset,cropPicking;
     Point? cropAnchor;Rectangle? dragCrop;
@@ -26,25 +26,36 @@ public sealed partial class CrtForm
     {
         toolTabs.TabPages.Insert(1,cropPage);toolTabs.TabPages.Add(audioPage);toolTabs.TabPages.Add(exportPage);
         FlowLayoutPanel Page(TabPage tab){tab.Padding=new Padding(8);var p=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};tab.Controls.Add(p);return p;}
-        void Note(FlowLayoutPanel p,string text)=>p.Controls.Add(new Label{Text=text,AutoSize=true,MaximumSize=new Size(335,0),Margin=new Padding(3,8,3,12),ForeColor=Color.FromArgb(76,86,99)});
-        void Field(FlowLayoutPanel p,string label,Control field){field.AccessibleName=label;var row=new FlowLayoutPanel{Width=345,Height=37,WrapContents=false};row.Controls.Add(new Label{Text=label,Width=185,Padding=new Padding(0,5,0,0)});row.Controls.Add(field);p.Controls.Add(row);}
+        void Note(FlowLayoutPanel p,string text)=>p.Controls.Add(new Label{Text=text,AutoSize=true,MaximumSize=new Size(335,0),Margin=new Padding(3,6,3,8),ForeColor=Color.FromArgb(76,86,99)});
+        void Field(FlowLayoutPanel p,string label,Control field){field.AccessibleName=label;var row=new FlowLayoutPanel{Width=345,Height=34,WrapContents=false,Margin=Padding.Empty};row.Controls.Add(new Label{Text=label,Width=185,Padding=new Padding(0,5,0,0)});row.Controls.Add(field);p.Controls.Add(row);}
         var crop=Page(cropPage);
-        Note(crop,"Choose a crop, then drag inside its blue rectangle to move it without changing its size. Use Select on preview to draw a new area.");
-        crop.Controls.Add(pickCrop);Field(crop,"Left",cropLeft);Field(crop,"Top",cropTop);Field(crop,"Width",cropWidth);Field(crop,"Height",cropHeight);
+        void ShowCropArea(){if(toolTabs.SelectedTab==cropPage)original.Checked=true;}
+        Note(crop,"Drag inside the blue outline to move the crop. Choose Result above the picture to check your edit.");
+        var cropActions=new FlowLayoutPanel{Width=345,Height=43,WrapContents=false,Margin=Padding.Empty};
+        foreach(var button in new[]{pickCrop,resetCrop}){button.AutoSize=false;button.Size=new Size(161,37);cropActions.Controls.Add(button);}
+        crop.Controls.Add(cropActions);
         var shapes=new FlowLayoutPanel{Width=345,Height=44,WrapContents=false};
         foreach(var shape in new[]{("Square",1d),("16:9",16d/9),("9:16",9d/16)}){
-            var b=new Button{Text=shape.Item1,AutoSize=true};StyleButton(b,false);shapes.Controls.Add(b);
+            var b=new Button{Text=shape.Item1,Width=105,Height=37};StyleButton(b,false);shapes.Controls.Add(b);
             b.Click+=(_,_)=>{if(source==null)return;int w=source.Width,h=source.Height;if((double)w/h>shape.Item2)w=(int)(h*shape.Item2);else h=(int)(w/shape.Item2);w=w/2*2;h=h/2*2;SetCrop(new((source.Width-w)/2,(source.Height-h)/2,w,h));};
         }
-        crop.Controls.Add(shapes);crop.Controls.Add(resetCrop);crop.Controls.Add(cropSummary);
-        Note(crop,"This tab keeps the full source and selection outline visible. Update preview, then switch to another tab to see the cropped result. Crop comes before filters. MP4 needs an even width and height.");
-        foreach(var field in new[]{cropLeft,cropTop,cropWidth,cropHeight})field.ValueChanged+=(_,_)=>{if(editingReset)return;Changed();RefreshEditSummary();picture.Invalidate();};
-        toolTabs.SelectedIndexChanged+=(_,_)=>{if(cropPicking)StopCropSelection();Display();original.Enabled=!CropOverview;picture.Invalidate();};
+        crop.Controls.Add(shapes);
+        Field(crop,"Left (px)",cropLeft);Field(crop,"Top (px)",cropTop);Field(crop,"Width (px)",cropWidth);Field(crop,"Height (px)",cropHeight);
+        crop.Controls.Add(cropSummary);
+        Note(crop,"Cropping comes before filters. Use even dimensions for MP4.");
+        foreach(var field in new[]{cropLeft,cropTop,cropWidth,cropHeight})field.ValueChanged+=(_,_)=>{if(editingReset)return;ShowCropArea();Changed();RefreshEditSummary();picture.Invalidate();};
+        toolTabs.SelectedIndexChanged+=(_,_)=>{
+            if(cropPicking||movingCrop!=null)StopCropSelection();
+            bool cropActive=toolTabs.SelectedTab==cropPage;
+            if(cropActive||wasCrop)original.Checked=cropActive;
+            wasCrop=cropActive;
+            Display();picture.Invalidate();
+        };
         resetCrop.Click+=(_,_)=>{if(source!=null)SetCrop(new(0,0,source.Width,source.Height));};
         pickCrop.Click+=(_,_)=>{
             if(source==null||raw==null||job!=null)return;
             if(cropPicking){StopCropSelection();return;}
-            cropPicking=true;cropAnchor=null;dragCrop=null;pickCrop.Text="Cancel selection";
+            ShowCropArea();cropPicking=true;cropAnchor=null;dragCrop=null;pickCrop.Text="Cancel selection";
             actual.Checked=false;original.Enabled=false;actual.Enabled=false;status.Text="Drag over the picture to choose the area to keep.";
             picture.Cursor=Cursors.Cross;picture.Invalidate();
         };
@@ -80,24 +91,35 @@ public sealed partial class CrtForm
             using var shade=new SolidBrush(Color.FromArgb(25,48,154,245));using var pen=new Pen(Color.FromArgb(48,154,245),2);e.Graphics.FillRectangle(shade,shown);e.Graphics.DrawRectangle(pen,shown.X,shown.Y,shown.Width,shown.Height);
         };
 
-        var audio=Page(audioPage);Note(audio,"Change the saved clip’s sound. Use Play 10 s sample below to hear the mix before exporting.");
+        var audio=Page(audioPage);Note(audio,"Use Play 10 s sample to hear the edited mix.");
         audio.Controls.Add(muteOriginal);Field(audio,"Original volume (%)",originalVolume);
-        Note(audio,"Adding audio mixes one selected original track and the added file into a single stereo soundtrack. With no added file, original tracks stay separate.");
+        help.SetToolTip(mixTrack,"With added audio, mix one source track into a stereo soundtrack. Otherwise the source tracks stay separate.");
         Field(audio,"Original track for mix",mixTrack);
         var audioButtons=new FlowLayoutPanel{Width=345,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,MaximumSize=new Size(345,0),WrapContents=true,Margin=new Padding(3,3,3,8)};audioButtons.Controls.AddRange(new Control[]{chooseAudio,listenAudio,removeAudio});audio.Controls.Add(audioButtons);audio.Controls.Add(audioFile);
         help.SetToolTip(listenAudio,"Listen to the selected audio file by itself, from its beginning. Video, mix volumes, start delay and fades are not applied.");
         listenAudio.Click+=async(_,_)=>await ListenToAddedAsync();
         Field(audio,"Added volume (%)",addedVolume);Field(audio,"Start in saved clip (s)",audioDelay);Field(audio,"Fade in (s)",fadeIn);Field(audio,"Fade out (s)",fadeOut);audio.Controls.Add(audioSummary);
-        Note(audio,"The added file plays once from its beginning, starting at the chosen time in the exported section. It is cut at the clip’s end. Fades affect only added audio. Loud boosts/mixes use a limiter.");
+        Note(audio,"The added file plays once. Delay and fades apply only to that file.");
         chooseAudio.Click+=async(_,_)=>{using var dialog=new OpenFileDialog{Title="Choose audio to add",Filter="Audio and video|*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.opus;*.mp4;*.mkv;*.webm|All files|*.*"};if(dialog.ShowDialog(this)==DialogResult.OK)await OpenAddedAudioAsync(dialog.FileName);};
         removeAudio.Click+=(_,_)=>{addedAudio=null;RefreshEditSummary();SetBusy(false);};
         foreach(var n in new[]{originalVolume,addedVolume,audioDelay,fadeIn,fadeOut})n.ValueChanged+=(_,_)=>AudioChanged();muteOriginal.CheckedChanged+=(_,_)=>AudioChanged();mixTrack.SelectedIndexChanged+=(_,_)=>AudioChanged();
 
-        var presets=Page(exportPage);Note(presets,"Save a separate H.264 MP4. These presets keep the picture’s proportions and never enlarge it.");
-        Note(presets,"Picture size");sizePreset.Items.AddRange(new object[]{"Original / cropped size","Fit within 1080p · landscape or portrait","Fit within 720p · landscape or portrait"});sizePreset.SelectedIndex=0;presets.Controls.Add(sizePreset);
-        Note(presets,"Quality");qualityPreset.Items.AddRange(new object[]{"High · larger files","Balanced","Smaller file · more compression"});qualityPreset.SelectedIndex=0;presets.Controls.Add(qualityPreset);
-        Note(presets,"Quality controls compression, not a guaranteed file size. CPU and NVIDIA results can differ. Frame timing and the saved section stay unchanged.");presets.Controls.Add(outputSummary);
-        sizePreset.SelectedIndexChanged+=(_,_)=>{if(editingReset)return;Changed();RefreshEditSummary();};qualityPreset.SelectedIndexChanged+=(_,_)=>AudioChanged();
+        var presets=Page(exportPage);
+        void Option(string name,ComboBox box){
+            box.Width=335;box.AccessibleName=name;
+            presets.Controls.Add(new Label{Text=name,AutoSize=true,Margin=new Padding(3,8,3,0),ForeColor=Color.FromArgb(76,86,99)});
+            presets.Controls.Add(box);
+        }
+        sizePreset.Items.AddRange(new object[]{"Original / cropped size","Fit within 1080p · landscape or portrait","Fit within 720p · landscape or portrait"});sizePreset.SelectedIndex=0;
+        qualityPreset.Items.AddRange(new object[]{"High · larger files","Balanced","Smaller file · more compression"});qualityPreset.SelectedIndex=0;
+        Option("Picture size",sizePreset);Option("Quality",qualityPreset);Option("Encoder",exportEncoder);
+        presets.Controls.Add(new Label{Text="Export details",AutoSize=true,Font=new Font(Font,FontStyle.Bold),Margin=new Padding(3,16,3,0)});
+        presets.Controls.Add(outputSummary);
+        Note(presets,"Export saves a separate file. Size presets preserve proportions and never enlarge the picture.");
+        help.SetToolTip(qualityPreset,"Higher quality can increase file size. CPU and NVIDIA output sizes may differ.");
+        sizePreset.SelectedIndexChanged+=(_,_)=>{if(editingReset)return;Changed();RefreshEditSummary();};
+        qualityPreset.SelectedIndexChanged+=(_,_)=>RefreshExportSummary();
+        exportEncoder.SelectedIndexChanged+=(_,_)=>RefreshExportSummary();
         foreach(var b in new[]{resetCrop,pickCrop,chooseAudio,listenAudio,removeAudio})StyleButton(b,false);
         help.SetToolTip(audioDelay,"Seconds from the beginning of the saved selection, not the source video.");
         help.SetToolTip(sizePreset,"Fits the long and short edges within 1920 × 1080 or 1280 × 720, also for portrait video. No upscaling.");
@@ -112,7 +134,7 @@ public sealed partial class CrtForm
     }
     void StopCropSelection()
     {
-        cropPicking=false;cropAnchor=null;dragCrop=null;movingCrop=null;picture.Capture=false;pickCrop.Text="Select on preview";picture.Cursor=Cursors.Default;original.Enabled=!CropOverview;actual.Enabled=true;picture.Invalidate();
+        cropPicking=false;cropAnchor=null;dragCrop=null;movingCrop=null;picture.Capture=false;pickCrop.Text="Select on preview";picture.Cursor=Cursors.Default;original.Enabled=job==null&&raw!=null;actual.Enabled=true;picture.Invalidate();
     }
     Point? PreviewPoint(Point location,bool clamp=false)
     {
@@ -121,10 +143,11 @@ public sealed partial class CrtForm
     }
     void SetCrop(CropSelection value)
     {
+        if(toolTabs.SelectedTab==cropPage)original.Checked=true;
         editingReset=true;cropLeft.Value=value.Left;cropTop.Value=value.Top;cropWidth.Value=value.Width;cropHeight.Value=value.Height;editingReset=false;Changed();RefreshEditSummary();Display();picture.Invalidate();
     }
     VideoEditOptions ReadEditOptions()=>new(source==null?null:new CropSelection((int)cropLeft.Value,(int)cropTop.Value,(int)cropWidth.Value,(int)cropHeight.Value),
-        (ExportSize)Math.Max(0,sizePreset.SelectedIndex),(ExportQuality)Math.Max(0,qualityPreset.SelectedIndex),new AudioEdit(muteOriginal.Checked,(double)originalVolume.Value/100,addedAudio,(double)addedVolume.Value/100,(double)audioDelay.Value,(double)fadeIn.Value,(double)fadeOut.Value,Math.Max(0,mixTrack.SelectedIndex)));
+        (ExportSize)Math.Max(0,sizePreset.SelectedIndex),(ExportQuality)Math.Max(0,qualityPreset.SelectedIndex),new AudioEdit(muteOriginal.Checked,(double)originalVolume.Value/100,addedAudio,(double)addedVolume.Value/100,(double)audioDelay.Value,(double)fadeIn.Value,(double)fadeOut.Value,Math.Max(0,mixTrack.SelectedIndex)),UsingPalette?new PaletteOptions(brightness.Value,contrast.Value,dither.Value,preserve.Checked):null,SelectedGrid,ReadAnalog(),UsingTube?ReadTube():null);
     bool ValidEditOptions()
     {
         if(source==null||source.Still)return false;
@@ -141,16 +164,17 @@ public sealed partial class CrtForm
     void AudioChanged()
     {
         if(editingReset)return;RefreshEditSummary();if(job!=null)return;SetBusy(false);
-        if(source?.Still==false){try{ReadEditOptions().Audio!.Validate(Selection().Duration,source.AudioCodecs.Length);status.ForeColor=Color.FromArgb(42,92,78);status.Text=dirty?"Picture changed — update the preview before exporting.":"Export settings ready. Audio changes apply to the saved clip.";}catch(Exception e){Error(e.Message);}}
+        if(source?.Still==false){try{ReadEditOptions().Audio!.Validate(Selection().Duration,source.AudioCodecs.Length);status.ForeColor=Color.FromArgb(42,92,78);status.Text=dirty?PendingPreview:"Export settings ready. Audio changes apply to the saved clip.";}catch(Exception e){Error(e.Message);}}
     }
     void RefreshEditSummary()
     {
+        RefreshExportSummary();
         if(source==null){cropSummary.Text="Open a source to crop its picture.";outputSummary.Text="Open a video to see output details.";return;}
-        try{var edit=ReadEditOptions();var size=edit.Dimensions(source.Width,source.Height,!source.Still);cropSummary.Text=$"Source: {source.Width} × {source.Height}\nKeep: {edit.Crop!.Width} × {edit.Crop.Height} at {edit.Crop.Left}, {edit.Crop.Top}";cropSummary.ForeColor=Color.FromArgb(42,92,78);outputSummary.Text=$"Output: {size.Width} × {size.Height}\nH.264 MP4 · {qualityPreset.Text}";sourcePresetHint.Text=$"{size.Width} × {size.Height} · {CrtPresets.Aspect(size.Width,size.Height)}\nChoose Match this picture to apply a mild preset.";}
-        catch(Exception e){cropSummary.Text=e.Message;cropSummary.ForeColor=Color.Firebrick;outputSummary.Text=e.Message;}
+        try{var edit=ReadEditOptions();var size=edit.Dimensions(source.Width,source.Height,!source.Still);cropSummary.Text=$"Source  {source.Width} × {source.Height}\nCrop     {edit.Crop!.Width} × {edit.Crop.Height} at {edit.Crop.Left}, {edit.Crop.Top}";cropSummary.ForeColor=Color.FromArgb(42,92,78);sourcePresetHint.Text=$"{size.Width} × {size.Height} · {CrtPresets.Aspect(size.Width,size.Height)}\nChoose Match this picture to apply a mild preset.";}
+        catch(Exception e){cropSummary.Text=e.Message;cropSummary.ForeColor=Color.Firebrick;}
         audioFile.Text=addedAudio==null?"No added audio":Path.GetFileName(addedAudio.Path)+$" · {addedAudio.Duration:0.##} s";
         help.SetToolTip(audioFile,addedAudio?.Path??"");
-        try{if(!source.Still)ReadEditOptions().Audio!.Validate(Selection().Duration,source.AudioCodecs.Length);audioSummary.ForeColor=Color.FromArgb(42,92,78);audioSummary.Text=addedAudio!=null?"Export: one stereo soundtrack" : muteOriginal.Checked||originalVolume.Value==0?"Export: no audio":"Export: original tracks · "+source.AudioCodecs.Length;}
+        try{if(!source.Still)ReadEditOptions().Audio!.Validate(Selection().Duration,source.AudioCodecs.Length);audioSummary.ForeColor=Color.FromArgb(42,92,78);audioSummary.Text=AudioDescription(ReadEditOptions().Audio!,source.AudioCodecs.Length).Short;}
         catch(Exception e){audioSummary.ForeColor=Color.Firebrick;audioSummary.Text=e.Message;}
     }
     void SetEditingBusy(bool busy)
@@ -166,7 +190,7 @@ public sealed partial class CrtForm
     {
         if(job!=null||source==null||source.Still)return false;job=new();SetBusy(true);status.Text="Reading added audio…";
         try{addedAudio=await CrtRenderer.InspectAudioAsync(path,job.Token);audioDelay.Value=0;fadeIn.Value=0;fadeOut.Value=0;RefreshEditSummary();status.Text="Audio ready. Changes will be applied on export.";return true;}
-        catch(OperationCanceledException){status.Text="Audio selection cancelled.";return false;}catch(Exception e){Error(e.Message);return false;}
+        catch(OperationCanceledException){status.Text="Audio selection cancelled.";return false;}catch(Exception e){Error(addedAudio==null?e.Message:$"Still using {Path.GetFileName(addedAudio.Path)}. Replacement failed. {e.Message}");return false;}
         finally{job.Dispose();job=null;SetBusy(false);if(closeAfter)BeginInvoke((Action)Close);}
     }
 }

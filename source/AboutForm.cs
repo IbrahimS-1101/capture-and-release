@@ -6,7 +6,7 @@ internal sealed class AboutForm : Form
     internal const string XUrl="https://x.com/isamirDM";
     internal const string SupportText="Capture & Release is free to use. If you find it useful, sharing it anywhere or buying me a coffee would be appreciated. A mention on X is especially welcome. Support is entirely optional.";
     internal const string Credits = """
-        Capture & Release · 0.4.0 beta 1
+        Capture & Release · 1.0.0
         Lightweight Windows screen/window recording and video tools.
         Record application audio. Trim, crop, filter and adjust sound.
 

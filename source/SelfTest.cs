@@ -22,6 +22,7 @@ internal sealed class TestScene : Form
         Text="Gameplay Recorder test scene "+frequency;
         BackColor=Color.FromArgb(14,31,48);FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
         Bounds=Screen.PrimaryScreen!.Bounds;DoubleBuffered=true;
+        if(args.Contains("--small-scene"))Bounds=new Rectangle(50,50,800,600);
         if(hidden){Opacity=0;ShowInTaskbar=false;Bounds=new Rectangle(-20000,-20000,64,64);}
         wave=new MemoryStream();using(var w=new BinaryWriter(wave,System.Text.Encoding.UTF8,true)) {
             const int count=48000*2;w.Write("RIFF"u8.ToArray());w.Write(36+count*4);w.Write("WAVEfmt "u8.ToArray());w.Write(16);
@@ -32,13 +33,30 @@ internal sealed class TestScene : Form
         Shown+=(_,_)=>{player.PlayLooping();timer.Start();if(!hidden)Activate();};
         timer.Tick+=(_,_)=>{frame++;Invalidate();if(frame>3000)Close();
             if(owner>0 && frame%15==0){try{using var p=Process.GetProcessById(owner);if(p.HasExited)Close();}catch(ArgumentException){Close();}}};
+        bool fixedPicture=args.Contains("--fixed-picture");
         Paint+=(_,e)=>{
+            int displayedFrame=fixedPicture?0:frame;
             using var title=new Font("Segoe UI",30,FontStyle.Bold);using var text=new Font("Segoe UI",16);
             e.Graphics.DrawString("GAMEPLAY RECORDER · CAPTURE TEST",title,Brushes.White,50,70);
-            e.Graphics.DrawString($"Animated picture + {frequency} Hz application audio\nFrame {frame}\nThis is a controlled test, not a game.",text,Brushes.LightSteelBlue,55,145);
-            int x=50+(frame*9)%Math.Max(100,ClientSize.Width-220);e.Graphics.FillEllipse(Brushes.MediumAquamarine,x,ClientSize.Height/2,120,120);
+            e.Graphics.DrawString($"Animated picture + {frequency} Hz application audio\nFrame {displayedFrame}\nThis is a controlled test, not a game.",text,Brushes.LightSteelBlue,55,145);
+            int x=50+(displayedFrame*9)%Math.Max(100,ClientSize.Width-220);e.Graphics.FillEllipse(Brushes.MediumAquamarine,x,ClientSize.Height/2,120,120);
         };
         FormClosed+=(_,_)=>{timer.Dispose();player.Stop();player.Dispose();wave.Dispose();};
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if(m.Msg==0x8001){
+            // Test source only. Never send these messages to user windows.
+            switch((int)m.WParam){
+                case 1: WindowState=FormWindowState.Minimized;break;
+                case 2: WindowState=FormWindowState.Normal;break;
+                case 3: Size=new Size(1280,720);BackColor=Color.DarkGreen;break;
+                case 4: Size=new Size(640,480);BackColor=Color.MidnightBlue;break;
+                case 5: Size=new Size(800,600);BackColor=Color.DarkRed;break;
+            }
+            return;
+        }
+        base.WndProc(ref m);
     }
     protected override bool ShowWithoutActivation=>background;
     protected override CreateParams CreateParams {

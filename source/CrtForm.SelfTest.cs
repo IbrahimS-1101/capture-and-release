@@ -28,8 +28,8 @@ public sealed partial class CrtForm
                     var bounds=RectangleToClient(c.RectangleToScreen(c.ClientRectangle));Check("layout"+size.Width+c.Text.Replace(' ','_'),bounds.Left>=0&&bounds.Top>=0&&bounds.Right<=ClientSize.Width&&bounds.Bottom<=ClientSize.Height);
                 }
                 Rectangle Bounds(Control c)=>RectangleToClient(c.RectangleToScreen(c.ClientRectangle));
-                Check("updateBesideEditingTools"+size.Width,Bounds(update).Top>=Bounds(toolTabs).Bottom&&Bounds(update).Left>=Bounds(toolTabs).Left);
-                Check("cancelBelowExportControls"+size.Width,Bounds(cancel).Top>=Bounds(export).Bottom);
+                Check("previewAndExportAligned"+size.Width,Bounds(update).Top>=Bounds(toolTabs).Bottom&&Bounds(update).Top==Bounds(export).Top&&Bounds(update).Right<=Bounds(samplePreview).Left);
+                Check("idleCancelHidden"+size.Width,!cancel.Visible);
             }
             ClientSize=new Size(1220,850);
             Check("sidebarHasNoHorizontalScroll",!controls.HorizontalScroll.Visible);
@@ -43,6 +43,13 @@ public sealed partial class CrtForm
             using(var expected=CrtRenderer.ReadBitmap(reference))Check("matchesApprovedPythonPortExactly",Same(processed!,expected));
             Check("saveEnabledForCompletedPreview",save.Enabled&&!dirty);
             SaveCompletedPreview(Path.Combine(output,"saved-preview.png"));
+            smoothRaster.Checked=true;
+            Check("smoothCurved",dirty && await UpdateAsync());
+            using(var legacy=CrtRenderer.ReadBitmap(reference))Check("smoothingChangesImage",!Same(processed!,legacy));
+            Check("smoothRoundTrip",CrtSettings.Parse(settings.Json()).SmoothRaster);
+            SaveCompletedPreview(Path.Combine(output,"smooth-curved.png"));
+            smoothRaster.Checked=false;
+            Check("legacyRestored",await UpdateAsync() && settings.Json()==referenceSettings.Json());
             string numberedPng=SaveCompletedPreview(Path.Combine(output,"saved-preview.png"),autoRename:true);Check("pngNameConflictNumbered",Path.GetFileName(numberedPng)=="saved-preview (1).png"&&File.Exists(Path.Combine(output,"saved-preview.png")));
             try{SaveCompletedPreview(Path.Combine(output,"saved-preview.png"));throw new Exception("Overwrite accepted");}catch(IOException){report["existingOutputProtected"]=true;}
             try{SaveCompletedPreview(input);throw new Exception("Source overwrite accepted");}catch(IOException){report["sourceOverwriteProtected"]=true;}
@@ -55,6 +62,8 @@ public sealed partial class CrtForm
             Check("sliderReachesNumberAndSettings",strength.Number.Value==.25m&&Math.Abs(settings.Number(strength.Field)-.25)<.00001);
             var off=new CrtSettings();foreach(var effect in CrtSettings.Effects)off.Enable(effect,false);ApplySettings(off);
             Check("allOffRendered",await UpdateAsync());Check("allOffExactOriginalPixels",Same(raw!,processed!));
+            smoothRaster.Checked=true;
+            Check("smoothingWithAllOff",await UpdateAsync() && Same(raw!,processed!));
             actual.Checked=true;Check("actualSizeUsesOriginalPixels",picture.Size==processed!.Size&&picture.Dock==DockStyle.None);
             original.Checked=true;Check("originalViewUsesDecodedFrame",ReferenceEquals(picture.Image,raw));original.Checked=false;actual.Checked=false;
             ApplySettings(referenceSettings);Check("restoredSettingsRendered",await UpdateAsync());
@@ -73,6 +82,8 @@ public sealed partial class CrtForm
                 SaveCompletedPreview(Path.Combine(output,"video-frame.png"));
                 if(args.Contains("--test-export")){
                     Check("videoExportAvailableAfterPreview",export.Enabled);
+                    smoothRaster.Checked=true;
+                    Check("smoothVideoRender",await UpdateAsync());
                     string destination=Path.Combine(output,"ui-export.mp4");
                     var taskExport=ExportToAsync(destination);Check("exportLocksEditing",job!=null&&!controls.Enabled&&!exportEncoder.Enabled&&cancel.Enabled);
                     Check("cancelAlongsideProgress",exportProgress.Visible&&cancel.Text=="Cancel export"&&Math.Abs(cancel.PointToScreen(new Point(0,cancel.Height/2)).Y-exportProgress.PointToScreen(new Point(0,exportProgress.Height/2)).Y)<=3);
@@ -80,17 +91,19 @@ public sealed partial class CrtForm
                     var exported=await CrtRenderer.InspectAsync(destination,CancellationToken.None);
                     Check("exportsWholeVideoNotSeekPosition",Math.Abs(exported.Duration-source!.Duration)<.1&&exported.Duration>2.5);
                     Check("exportCompletionState",exportProgress.Value==1000&&status.Text.StartsWith("Saved:")&&controls.Enabled);
+                    ApplySettings(referenceSettings);
+                    Check("legacyVideoRender",await UpdateAsync());
                     toolTabs.SelectedTab=trimPage;PerformLayout();Application.DoEvents();Check("trimTabFitsSidebar",!trimPanel.HorizontalScroll.Visible);Check("trimFieldsAvailableWithoutEnableSwitch",trimStart.Enabled&&trimEnd.Enabled);trimStart.Value=.515m;trimEnd.Value=2.41m;
                     Check("trimChangeKeepsCompletedPreview",!dirty&&export.Enabled);
                     string trimmed=Path.Combine(output,"ui-trimmed.mp4");Check("trimAndFilterExported",await ExportToAsync(trimmed));
                     var clipped=await CrtRenderer.InspectAsync(trimmed,CancellationToken.None);Check("trimmedDurationFromUi",Math.Abs(clipped.Duration-1.895)<.06);
                     trimEnd.Value=.1m;Check("invalidTrimDisablesExport",!export.Enabled);trimEnd.Value=2.41m;
                     await PreviewLastFrameAsync();Check("lastKeptFramePreview",(double)seconds.Value<2.41&&(double)seconds.Value>2.3);
-                    decimal currentPreviewTime=seconds.Value;useFullVideo.PerformClick();Check("fullVideoResetPreservesPreviewTime",Selection().IsWhole(source!.Duration)&&seconds.Value==currentPreviewTime&&export.Text=="Export video…");filterChoice.SelectedIndex=0;Check("switchingToOriginalRequiresPreview",dirty&&!export.Enabled);
+                    decimal currentPreviewTime=seconds.Value;useFullVideo.PerformClick();Check("fullVideoResetPreservesPreviewTime",Selection().IsWhole(source!.Duration)&&seconds.Value==currentPreviewTime&&export.Text=="Export video…");filterChoice.SelectedIndex=0;Check("originalCanRefreshOnExport",dirty&&export.Enabled);
                     Check("originalPreviewRendered",await UpdateAsync());Check("originalPreviewExactPixels",Same(raw!,processed!));
                     filterChoice.SelectedIndex=1;await UpdateAsync();toolTabs.SelectedTab=filtersPage;
                     var field=fields.First(f=>f.Field.Key=="bloomStrength");field.Number.Value=.4m;
-                    Check("dirtySettingsDisableVideoExport",!export.Enabled);field.Number.Value=.35m;await UpdateAsync();
+                    Check("pendingVideoEditsAllowExport",dirty&&export.Enabled);field.Number.Value=.35m;await UpdateAsync();
                 }
                 Check("imageReloadAfterVideo",await OpenAsync(input));
             }
@@ -125,7 +138,7 @@ public sealed partial class CrtForm
                 var bounds=PictureBounds();Point a=new(bounds.Left+bounds.Width/4,bounds.Top+bounds.Height/4),b=new(bounds.Left+bounds.Width*3/4,bounds.Top+bounds.Height*3/4);
                 void Mouse(string method,Point p)=>typeof(Control).GetMethod(method,System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.Invoke(picture,new object[]{new MouseEventArgs(MouseButtons.Left,1,p.X,p.Y,0)});
                 Mouse("OnMouseDown",a);Mouse("OnMouseMove",b);Mouse("OnMouseUp",b);
-                Check("dragCropUpdatesFields",!cropPicking&&!original.Checked&&!original.Enabled&&actual.Enabled&&cropWidth.Value>=source.Width/2-2&&cropWidth.Value<=source.Width/2+2&&dirty&&!export.Enabled);
+                Check("dragCropUpdatesFields",!cropPicking&&original.Checked&&original.Enabled&&actual.Enabled&&cropWidth.Value>=source.Width/2-2&&cropWidth.Value<=source.Width/2+2&&dirty&&export.Enabled);
                 Check("cropOutlineRemainsOnSource",CropOverview&&ReferenceEquals(picture.Image,raw));
                 bool comparison=original.Checked;pickCrop.PerformClick();pickCrop.PerformClick();Check("cancelCropKeepsComparisonChoice",!cropPicking&&original.Checked==comparison&&ReferenceEquals(picture.Image,raw));
                 SetCrop(new(13,15,400,300));Check("croppedPreviewRendered",await UpdateAsync());Check("previewShowsCropAndRawRetained",processed!.Width==400&&processed.Height==300&&raw!.Width==source.Width);
@@ -135,7 +148,7 @@ public sealed partial class CrtForm
                 Check("audioChangesDoNotDirtyPicture",!dirty&&export.Enabled&&addedAudio!=null);
                 fadeIn.Value=60;Check("invalidAudioDisablesExport",!export.Enabled);fadeIn.Value=.1m;
                 muteOriginal.Checked=true;Check("muteDisablesOriginalLevel",!originalVolume.Enabled);muteOriginal.Checked=false;
-                toolTabs.SelectedTab=exportPage;qualityPreset.SelectedIndex=1;sizePreset.SelectedIndex=2;Check("sizeChangeRequiresUpdatedPreview",dirty&&!export.Enabled);Check("sizePreviewUpdated",await UpdateAsync());
+                toolTabs.SelectedTab=exportPage;qualityPreset.SelectedIndex=1;sizePreset.SelectedIndex=2;Check("sizeChangeCanRefreshOnExport",dirty&&export.Enabled);Check("sizePreviewUpdated",await UpdateAsync());
                 string combined=Path.Combine(output,"ui-combined.mp4");Check("combinedUiExport",await ExportToAsync(combined));var info=await CrtRenderer.InspectAsync(combined,CancellationToken.None);Check("combinedUiDimensionsAndAudio",info.Width==400&&info.Height==300&&info.AudioCodecs.Length==1);
                 foreach(var tab in new[]{cropPage,audioPage,exportPage}){
                     toolTabs.SelectedTab=tab;PerformLayout();Application.DoEvents();
@@ -145,8 +158,16 @@ public sealed partial class CrtForm
                 Size=MinimumSize;PerformLayout();Application.DoEvents();
                 foreach(var tab in new[]{trimPage,cropPage,filtersPage,audioPage,exportPage}){
                     toolTabs.SelectedTab=tab;PerformLayout();Application.DoEvents();
-                    foreach(var button in new[]{update,cancel,export,samplePreview}){var rect=RectangleToClient(button.RectangleToScreen(button.ClientRectangle));Check("actualMinimum"+tab.Text+button.Text,rect.Left>=0&&rect.Top>=0&&rect.Right<=ClientSize.Width&&rect.Bottom<=ClientSize.Height);}
+                    foreach(var button in new[]{update,save,export,samplePreview}){var rect=RectangleToClient(button.RectangleToScreen(button.ClientRectangle));Check("actualMinimum"+tab.Text+button.Text,rect.Left>=0&&rect.Top>=0&&rect.Right<=ClientSize.Width&&rect.Bottom<=ClientSize.Height);}
                 }
+                Check("idleCancelHiddenAtMinimum",!cancel.Visible);
+                SetBusy(true);exportProgress.Visible=true;cancel.Text="Cancel export";PerformLayout();Application.DoEvents();
+                var cancelBounds=RectangleToClient(cancel.RectangleToScreen(cancel.ClientRectangle));
+                var progressBounds=RectangleToClient(exportProgress.RectangleToScreen(exportProgress.ClientRectangle));
+                Check("busyCancelFitsAtMinimum",cancel.Visible && cancel.Enabled && ClientRectangle.Contains(cancelBounds) &&
+                    ClientRectangle.Contains(progressBounds) && progressBounds.Right<=cancelBounds.Left &&
+                    cancelBounds.Top>=RectangleToClient(export.RectangleToScreen(export.ClientRectangle)).Bottom);
+                exportProgress.Visible=false;SetBusy(false);
                 ClientSize=new Size(1220,850);
                 if(args.Contains("--test-playback")){
                     toolTabs.SelectedTab=audioPage;seconds.Value=0;Check("inAppSamplePlayback",await PlaySampleAsync(testPlayback:true,testCapture:Path.Combine(output,"sample-player.png")));Check("sampleRestoresEditing",job==null&&samplePreview.Enabled&&controls.Enabled);

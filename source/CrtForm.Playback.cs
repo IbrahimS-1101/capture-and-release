@@ -23,11 +23,9 @@ public sealed partial class CrtForm
             status.Text="Audio file preview closed. Your mix settings are unchanged.";return true;
         }catch(Exception e){Error("Audio file preview: "+e.Message);return false;}
     }
-    void InitializePlayback(FlowLayoutPanel row)
+    void InitializePlayback()
     {
-        row.WrapContents=true;row.Controls.Add(samplePreview);StyleButton(samplePreview,false);
-        row.SetFlowBreak(update,true);
-        row.Controls.Add(new Label{Text="From preview time, within the kept section",AutoSize=true,MaximumSize=new Size(215,0),Margin=new Padding(5,8,0,0),ForeColor=Color.DimGray});
+        StyleButton(samplePreview,false);
         help.SetToolTip(samplePreview,"Renders up to 10 seconds with the current crop, filter, audio and export settings, then plays it inside the app. If the preview time is outside the kept section, starts at its beginning. This is a temporary sample, not a full export.");
         samplePreview.Click+=async(_,_)=>await PlaySampleAsync();
     }
@@ -36,7 +34,7 @@ public sealed partial class CrtForm
         if(job!=null||source==null||source.Still)return false;
         var selected=source;CrtSettings snapshot;VideoEditOptions edit;TrimSelection range;PreviewSegment part;VideoFilterKind filter;
         try{
-            snapshot=settings.Clone();filter=(VideoFilterKind)filterChoice.SelectedIndex;edit=ReadEditOptions();range=Selection();edit.Dimensions(source.Width,source.Height,true);edit.Audio!.Validate(range.Duration,source.AudioCodecs.Length);
+            filter=SelectedEffect;snapshot=filter==VideoFilterKind.Crt?settings.Clone():new CrtSettings();edit=ReadEditOptions();range=Selection();edit.Dimensions(source.Width,source.Height,true);edit.Audio!.Validate(range.Duration,source.AudioCodecs.Length);
             double time=(double)seconds.Value;part=new(time>=range.Start&&time<range.End?time-range.Start:0);
         }catch(Exception e){Error(e.Message);return false;}
         string folder=Path.Combine(Path.GetTempPath(),"CaptureAndRelease-Sample-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);

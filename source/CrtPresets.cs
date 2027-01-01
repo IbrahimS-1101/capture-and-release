@@ -16,7 +16,7 @@ public static class CrtPresets
     public static CrtSettings MatchPicture(int width,int height,bool curvature)
     {
         if(width<2||height<2)throw new ArgumentException("Open a picture at least 2 × 2 pixels.");
-        var settings=new CrtSettings();settings.Enable("curvature",curvature);
+        var settings=new CrtSettings{SmoothRaster=true};settings.Enable("curvature",curvature);
         foreach(var field in CrtSettings.Fields){
             double? value=field.Key switch{
                 "scanlineCount"=>Math.Clamp(height/3d,1,1200),

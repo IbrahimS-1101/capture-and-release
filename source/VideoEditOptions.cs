@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace GameplayRecorder;
 
-public enum VideoFilterKind { Original, Crt }
+public enum VideoFilterKind { Original, Crt, CgaCyan, CgaGreen, Ega16, Vga256, FilmGrain, Vhs, Tube }
 
 public enum ExportSize { Original, Fit1080, Fit720 }
 public enum ExportQuality { High, Balanced, Smaller }
@@ -45,8 +45,13 @@ public sealed record AudioEdit(bool MuteOriginal=false,double OriginalVolume=1,A
 }
 
 // Immutable job options: the UI can change later without changing an active render/export.
+public sealed record PaletteOptions(int Brightness=0,int Contrast=0,int Strength=30,bool Preserve=true)
+{
+    public string Summary=>$"{(Preserve?"Preserve details":"Nearest color")} · Brightness {Brightness} · Contrast {Contrast} · Dither {Strength}%";
+}
+
 public sealed record VideoEditOptions(CropSelection? Crop=null,ExportSize Size=ExportSize.Original,
-    ExportQuality Quality=ExportQuality.High,AudioEdit? Audio=null)
+    ExportQuality Quality=ExportQuality.High,AudioEdit? Audio=null,PaletteOptions? Palette=null, PixelGrid? Pixels=null,AnalogOptions? Analog=null,TubeOptions? Tube=null)
 {
     public (int Width,int Height) Dimensions(int width,int height,bool requireEven=false)
     {
@@ -62,14 +67,31 @@ public sealed record VideoEditOptions(CropSelection? Crop=null,ExportSize Size=E
         return(width,height);
     }
     public int QualityValue=>Quality switch{ExportQuality.High=>18,ExportQuality.Balanced=>23,_=>28};
-    public string VisualFilter(int sourceWidth,int sourceHeight,bool crt)
+    internal string VisualFilter(int sourceWidth,int sourceHeight,EffectRender effect)
     {
         var size=Dimensions(sourceWidth,sourceHeight);
         string chain="format=rgb24";
         if(Crop!=null&&!Crop.IsWhole(sourceWidth,sourceHeight))chain+=$",crop=w={Crop.Width}:h={Crop.Height}:x={Crop.Left}:y={Crop.Top}:exact=1";
-        chain+=","+(crt?CrtRenderer.ShaderFilter:"format=gbrp,setparams=range=full:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr");
         int beforeW=Crop?.Width??sourceWidth,beforeH=Crop?.Height??sourceHeight;
-        if(size.Width!=beforeW||size.Height!=beforeH)chain+=$",scale={size.Width}:{size.Height}:flags=lanczos:in_range=pc:out_range=pc,setsar=1";
+        if(Pixels is {} grid && (effect.Hook==null || effect.Palette)){
+            // Dither at logical resolution. Keep RGB through both scale steps
+            // so each enlarged block is one swatch before video compression.
+            var (w,h)=grid.Resolve(size.Width,size.Height);
+            chain+=","+EffectRender.Original;
+            if(w!=beforeW || h!=beforeH)
+                chain+=$",scale={w}:{h}:flags=area:in_range=pc:out_range=pc,format=gbrp,setsar=1";
+            if(effect.Palette)chain+=","+effect.Chain;
+            if(w!=size.Width || h!=size.Height)
+                chain+=$",scale={size.Width}:{size.Height}:flags=neighbor:in_range=pc:out_range=pc,format=gbrp,setsar=1";
+            return chain;
+        }
+        // Preserve legacy CRT processing order. Fine patterns and motion
+        // effects are synthesized at the actual export resolution.
+        bool resize=size.Width!=beforeW||size.Height!=beforeH;
+        bool effectLast=resize && (effect.Palette || effect.Timed || effect.SmoothCrt);
+        chain+=","+(effectLast?EffectRender.Original:effect.Chain);
+        if(resize)chain+=$",scale={size.Width}:{size.Height}:flags=lanczos:in_range=pc:out_range=pc,setsar=1";
+        if(effectLast)chain+=","+effect.Chain;
         return chain;
     }
 }

@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace GameplayRecorder;
 
 public record CaptureOptions(GameWindow Game, MonitorTarget Monitor, bool WindowMode, bool Compatibility,
-    int Fps, int MaxHeight, int Crf, string Encoder, bool Cursor, string Folder);
+    int Fps, int MaxHeight, int Crf, string Encoder, bool Cursor, string Folder, bool ModernWindow=false);
 public record VideoInfo(double Start, double Duration, int Width, int Height);
 
 public sealed class Recorder : IDisposable
@@ -15,6 +15,7 @@ public sealed class Recorder : IDisposable
     public static string Ffprobe => Path.Combine(Tools,"ffprobe.exe");
     private Process? video, audio;
     private CaptureJob? videoJob;
+    private WindowFeed? windowFeed;
     private EventWaitHandle? stopAudio;
     private string? session, videoPath, wavePath, logPath;
     private StreamWriter? log;
@@ -27,6 +28,15 @@ public sealed class Recorder : IDisposable
     public bool Active { get; private set; }
     private bool intentionalStop;
     private bool displayAccessLost;
+    // A window can keep supplying valid frames and timestamps while its pixels are frozen.
+    // Only warn. A still menu is also valid and Screen mode has a wider privacy scope.
+    private volatile bool stillWindow, sawStillWindow;
+    internal bool WindowMinimized => options is {ModernWindow:true} o && Native.IsIconic(o.Game.Handle);
+    internal bool StillWindow => stillWindow;
+    internal bool SawStillWindow => sawStillWindow;
+    const string FreezeStart="lavfi.freezedetect.freeze_start:";
+    const string FreezeEnd="lavfi.freezedetect.freeze_end:";
+    const string MotionFilter="freezedetect=n=0.001:d=";
 
     internal static ProcessStartInfo Command(string exe,IEnumerable<string> args)
     {
@@ -34,17 +44,18 @@ public sealed class Recorder : IDisposable
         foreach(var arg in args) p.ArgumentList.Add(arg);
         return p;
     }
-    internal static async Task<(int Code,string Out,string Error)> Run(string exe,IEnumerable<string> args,CancellationToken cancel=default)
+    internal static async Task<(int Code,string Out,string Error)> Run(string exe,IEnumerable<string> args,CancellationToken cancel=default,WindowFeed? feed=null)
     {
         using var p=new Process {StartInfo=Command(exe,args)};
         p.Start(); var stdout=p.StandardOutput.ReadToEndAsync(); var stderr=p.StandardError.ReadToEndAsync();
-        try { await p.WaitForExitAsync(cancel); }
+        try { feed?.Connect(p); await p.WaitForExitAsync(cancel); }
         catch { try { p.Kill(true); } catch {} throw; }
         return (p.ExitCode,await stdout,await stderr);
     }
     private void Log(string message) { lock(logLock) { log?.WriteLine($"{DateTimeOffset.Now:O} {message}"); log?.Flush(); } }
-    public static IEnumerable<string> CaptureInput(CaptureOptions o)
+    private static IEnumerable<string> CaptureInput(CaptureOptions o,WindowFeed? feed,bool preview=false)
     {
+        if(o.ModernWindow)return (feed??throw new IOException("Windows capture unavailable.")).Input(preview?o.Fps:1000);
         if (o.WindowMode) return new[]{"-f","gdigrab","-framerate",o.Fps.ToString(),"-draw_mouse",o.Cursor?"1":"0","-i",$"hwnd={o.Game.Handle}"};
         var b=o.Monitor.Bounds;
         if (o.Compatibility) return new[]{"-f","gdigrab","-framerate",o.Fps.ToString(),"-draw_mouse",o.Cursor?"1":"0","-offset_x",b.X.ToString(),"-offset_y",b.Y.ToString(),"-video_size",$"{b.Width}x{b.Height}","-i","desktop"};
@@ -70,7 +81,7 @@ public sealed class Recorder : IDisposable
         session=Path.Combine(o.Folder,".recording-"+name); Directory.CreateDirectory(session);
         videoPath=Path.Combine(session,"video.mkv"); wavePath=Path.Combine(session,"game-audio.wav"); logPath=Path.Combine(session,"capture.log");
         log=new StreamWriter(logPath,true); Log("Starting application-only audio capture");
-        Log($"Picture source: {(o.WindowMode?"Window":"Screen")}; application PID: {o.Game.Pid}; encoder: {o.Encoder}");
+        Log($"Picture source: {(o.ModernWindow?"Window (Windows Graphics Capture)":o.WindowMode?"Window (classic)":"Screen")}; application PID: {o.Game.Pid}; encoder: {o.Encoder}");
         var eventName=@"Local\GameplayRecorder-"+Guid.NewGuid().ToString("N");
         stopAudio=new EventWaitHandle(false,EventResetMode.ManualReset,eventName);
         try {
@@ -84,7 +95,15 @@ public sealed class Recorder : IDisposable
             // Drain the helper's final output without blocking its pipe.
             _=audio.StandardOutput.ReadToEndAsync();
             var args=new List<string>{"-hide_banner","-loglevel","info","-nostats","-y","-use_wallclock_as_timestamps","1"};
-            args.AddRange(CaptureInput(o)); args.AddRange(new[]{"-copyts","-an","-vf",$"scale=w=-2:h='max(2,trunc(min({o.MaxHeight},ih)/2)*2)':flags=lanczos,format=yuv420p","-c:v",o.Encoder});
+            string pictureFilter=$"scale=w=-2:h='max(2,trunc(min({o.MaxHeight},ih)/2)*2)':flags=lanczos,format=yuv420p";
+            // Rawvideo wall-clock timestamps use the input time base. Read at
+            // millisecond precision, then pace frames on a regular 30/60 Hz grid.
+            // Preview uses the actual input rate because it has no wall clock.
+            if(o.ModernWindow)pictureFilter=$"fps={o.Fps},"+pictureFilter;
+            if(o.WindowMode)pictureFilter+=","+MotionFilter+"12";
+            windowFeed=await WindowFeed.OpenAsync(o);
+            args.AddRange(CaptureInput(o,windowFeed));
+            args.AddRange(new[]{"-copyts","-an","-vf",pictureFilter,"-c:v",o.Encoder});
             if(o.Encoder=="libx264") args.AddRange(new[]{"-preset","veryfast","-tune","zerolatency","-crf",o.Crf.ToString()});
             else if(o.Encoder=="h264_nvenc") args.AddRange(new[]{"-preset","p4","-rc","vbr","-cq",o.Crf.ToString(),"-b:v","0"});
             args.AddRange(new[]{"-enc_time_base","1:1000","-fps_mode","vfr","-flush_packets","1","-cluster_time_limit","1000","-cluster_size_limit","1048576","-stats_period","0.25","-progress","pipe:1",videoPath});
@@ -101,14 +120,15 @@ public sealed class Recorder : IDisposable
                 try {await captureProcess.WaitForExitAsync();Log("Video process exited with code "+captureProcess.ExitCode);}
                 catch(ObjectDisposedException){return;}
                 if(!intentionalStop) {
-                    string reason=CaptureMessages.VideoStopped(displayAccessLost);
+                    string reason=windowFeed?.Failure??CaptureMessages.VideoStopped(displayAccessLost);
                     firstFrame.TrySetException(new IOException(reason));
                     if(Active) Failed?.Invoke(reason);
                 }
             };
             video.Start(); videoJob=new CaptureJob(video); video.BeginOutputReadLine(); video.BeginErrorReadLine();
+            windowFeed?.Connect(video,Log);
             await firstFrame.Task.WaitAsync(TimeSpan.FromSeconds(15));
-            if(video.HasExited) throw new IOException(CaptureMessages.VideoStopped(displayAccessLost));
+            if(video.HasExited) throw new IOException(windowFeed?.Failure??CaptureMessages.VideoStopped(displayAccessLost));
             Active=true;
             audio.EnableRaisingEvents=true;
             audio.Exited+=(_,_)=>{ if(Active && !intentionalStop) Failed?.Invoke("Application audio capture stopped unexpectedly. The session log contains details."); };
@@ -120,6 +140,8 @@ public sealed class Recorder : IDisposable
     private void RecordVideoDiagnostic(string message)
     {
         if(message.Contains("887a0026",StringComparison.OrdinalIgnoreCase) || message.Contains("DXGI_ERROR_ACCESS_LOST",StringComparison.OrdinalIgnoreCase)) displayAccessLost=true;
+        if(message.Contains(FreezeStart,StringComparison.Ordinal))stillWindow=sawStillWindow=true;
+        if(message.Contains(FreezeEnd,StringComparison.Ordinal))stillWindow=false;
         Log("video: "+message);
     }
     internal void InterruptVideoForTest()
@@ -130,7 +152,7 @@ public sealed class Recorder : IDisposable
     private async Task AbortStartAsync()
     {
         intentionalStop=true; Active=false; stopAudio?.Set();
-        if(video is {HasExited:false}) { try {await video.StandardInput.WriteLineAsync("q"); await video.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));} catch {try{video.Kill(true);}catch{}} }
+        if(video is {HasExited:false}) { try {await (windowFeed?.RequestStopAsync()??video.StandardInput.WriteLineAsync("q")); await video.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));} catch {try{video.Kill(true);}catch{}} }
         if(audio is {HasExited:false}) {try{await audio.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));}catch{try{audio.Kill(true);}catch{}}}
         Log("Start failed. Session files kept for diagnostics.");
     }
@@ -140,7 +162,7 @@ public sealed class Recorder : IDisposable
         intentionalStop=true; Active=false;
         Log(interruption==null?"Stop requested by user.":"Capture interrupted: "+interruption);
         if(video is {HasExited:false}) {
-            try {await video.StandardInput.WriteLineAsync("q");}
+            try {await (windowFeed?.RequestStopAsync()??video.StandardInput.WriteLineAsync("q"));}
             catch(IOException){Log("Video input closed before stop command; saving surviving frames.");}
             catch(InvalidOperationException){Log("Video already stopped; saving surviving frames.");}
             try { await video.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
@@ -209,19 +231,29 @@ public sealed class Recorder : IDisposable
         File.Delete(video); File.Delete(wave);
         return output;
     }
-    public static async Task PreviewAsync(CaptureOptions o,string file)
+    // Return true only when the window preview was nearly static. A fresh still
+    // by itself cannot demonstrate that a game is supplying new pictures.
+    public static async Task<bool> PreviewAsync(CaptureOptions o,string file)
     {
-        var args=new List<string>{"-hide_banner","-loglevel","error","-y"}; args.AddRange(CaptureInput(o));
-        args.AddRange(new[]{"-frames:v","1","-vf","scale=640:-1","-update","1",file});
+        var args=new List<string>{"-hide_banner","-nostats","-loglevel",o.WindowMode?"info":"error","-y"};
+        using var feed=await WindowFeed.OpenAsync(o);
+        args.AddRange(CaptureInput(o,feed,preview:true));
+        string filter=o.WindowMode
+            ? "setpts=PTS-STARTPTS,fps=5,scale=640:-2,format=yuv420p,"+MotionFilter+"2,select='gte(n,12)'"
+            : "scale=640:-1";
+        args.AddRange(new[]{"-frames:v","1","-vf",filter,"-update","1",file});
         using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        var p=await Run(Ffmpeg,args,cts.Token);
-        if(p.Code!=0) throw new IOException("Preview failed. Try Compatibility capture or Screen capture.\n"+p.Error);
+        var p=await Run(Ffmpeg,args,cts.Token,feed);
+        if(feed?.Failure is string reason)throw new IOException(reason);
+        if(p.Code!=0 || !File.Exists(file))throw new IOException("Preview failed. Check the selected source and try again.\\n"+p.Error);
+        return o.WindowMode && p.Error.Contains(FreezeStart,StringComparison.Ordinal)
+            && !p.Error.Contains(FreezeEnd,StringComparison.Ordinal);
     }
     public void Dispose()
     {
         stopAudio?.Set();
         // Normal paths await finalization before disposal. This is emergency cleanup only.
         foreach(var p in new[]{video,audio}) {try{if(p is {HasExited:false}) p.Kill(true);}catch{} p?.Dispose();}
-        videoJob?.Dispose();stopAudio?.Dispose(); lock(logLock) {log?.Dispose();log=null;}
+        windowFeed?.Dispose();videoJob?.Dispose();stopAudio?.Dispose(); lock(logLock) {log?.Dispose();log=null;}
     }
 }

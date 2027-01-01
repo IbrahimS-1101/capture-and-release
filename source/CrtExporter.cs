@@ -12,9 +12,8 @@ public static class CrtExporter
     public static async Task<CrtExportResult> ExportAsync(CrtSource source,string destination,CrtSettings settings,string encoder,IProgress<CrtExportProgress>? progress,CancellationToken token,TrimSelection? selection=null,VideoFilterKind filterKind=VideoFilterKind.Crt,VideoEditOptions? options=null,PreviewSegment? preview=null,bool autoRename=false)
     {
         // Snapshot before the first await; later UI changes cannot alter this job.
-        bool applyFilter=filterKind switch{VideoFilterKind.Crt=>true,VideoFilterKind.Original=>false,_=>throw new ArgumentException("Choose a supported filter.")};
-        var snapshot=applyFilter?settings.Clone():new CrtSettings();snapshot.Validate();
         var edit=options??new VideoEditOptions();var audio=edit.Audio??new AudioEdit();
+        var effect=VideoEffects.Prepare(filterKind,settings,edit.Palette,edit.Analog,edit.Tube,edit.Dimensions(source.Width,source.Height).Height);
         string input=Path.GetFullPath(source.Path),requested=Path.GetFullPath(destination);
         string[] protectedPaths=audio.Added==null?new[]{input}:new[]{input,Path.GetFullPath(audio.Added.Path)};
         string output=autoRename?OutputFiles.Available(requested,protectedPaths):requested;
@@ -49,13 +48,15 @@ public static class CrtExporter
         string work=Path.Combine(parent,".crt-export-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(work);
         var watch=Stopwatch.StartNew();bool copied=!trimmed&&!originalMuted&&audio.Added==null&&audio.OriginalVolume==1&&source.AudioCodecs.Length>0&&source.AudioCodecs.All(c=>c=="aac");
         try{
-            if(applyFilter)await File.WriteAllTextAsync(Path.Combine(work,"effect.hook"),snapshot.Hook(),token);
+            await effect.WriteAsync(work,token);
             string pending=Path.Combine(work,"processed.mp4");
             string F(double value)=>value.ToString("0.000000",CultureInfo.InvariantCulture);
-            string timing=trimmed?$"trim=start={F(range.Start)}:end={F(range.End)},setpts=PTS-({F(range.Start)})/TB,":"";
-            string filter=timing+edit.VisualFilter(source.Width,source.Height,applyFilter)+",scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p";
+            string cut=trimmed?$"trim=start={F(range.Start)}:end={F(range.End)},":"";
+            string reset=$"setpts=PTS-({F(range.Start)})/TB";
+            string filter=cut+(trimmed&&!effect.Timed?reset+",":"")+edit.VisualFilter(source.Width,source.Height,effect)+
+                (trimmed&&effect.Timed?","+reset:"")+",scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p";
             var args=new List<string>{"-hide_banner","-loglevel","error","-nostats","-n"};
-            if(applyFilter)args.AddRange(new[]{"-init_hw_device","vulkan=vk:0","-filter_hw_device","vk"});
+            effect.AddDevice(args);
             args.AddRange(new[]{"-copyts","-start_at_zero","-i",input});
             if(audio.Added!=null)args.AddRange(new[]{"-i",audio.Added.Path});
             args.AddRange(new[]{"-map","0:v:0","-map_metadata","-1","-map_chapters","-1","-vf",filter,"-c:v",encoder});
@@ -91,7 +92,7 @@ public static class CrtExporter
                 }
             }
             if(trimmed||audio.Added!=null)args.AddRange(new[]{"-t",F(expectedDuration)});
-            args.AddRange(new[]{"-fps_mode:v","passthrough","-enc_time_base:v","demux","-colorspace","bt709","-color_primaries","bt709","-color_trc","iec61966-2-1","-color_range","tv",
+            args.AddRange(new[]{"-fps_mode:v","passthrough","-enc_time_base:v",effect.Timed?"filter":"demux","-colorspace","bt709","-color_primaries","bt709","-color_trc","iec61966-2-1","-color_range","tv",
                 "-avoid_negative_ts","disabled","-movflags","+faststart","-stats_period","0.25","-progress","pipe:1",pending});
             var start=Recorder.Command(Recorder.Ffmpeg,args);start.WorkingDirectory=work;
             using(var process=new Process{StartInfo=start}){

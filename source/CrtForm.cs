@@ -15,47 +15,82 @@ public sealed partial class CrtForm : Form
     readonly Label dimensions=new(){AutoSize=true,Text="Preview renders at original frame dimensions. Fit view can change fine patterns."};
     readonly CheckBox original=new(){Text="Show original",AutoSize=true},actual=new(){Text="100% view",AutoSize=true};
     readonly Panel viewport=new(){Dock=DockStyle.Fill,AutoScroll=true,BackColor=Color.FromArgb(24,28,34)};
-    readonly PictureBox picture=new(){Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom};
+    readonly StudioPictureBox picture=new(){Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom};
     readonly FlowLayoutPanel controls=new(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};
+    readonly CheckBox smoothRaster=new(){Text="Smooth curves and fine patterns",AutoSize=true,Margin=new Padding(8,4,4,6)};
     readonly Dictionary<string,CheckBox> effects=new();
     readonly Dictionary<string,List<Control>> effectRows=new();
     readonly List<(CrtField Field,NumericUpDown Number,TrackBar Slider)> fields=new();
     readonly bool testing;
+    readonly Button home=new(){Name="goHome",Text="Home",AutoSize=true};
+    readonly Button chooseFirst=new(){Text="Open a video or image…",AutoSize=true};
+    internal event Action? HomeRequested;
+    internal bool HasSource=>source!=null;
+    internal bool IsCurrentFile(string path)=>string.Equals(source?.Path,path,StringComparison.OrdinalIgnoreCase);
+    internal bool ConfirmReplacement(IWin32Window owner)=>MessageBox.Show(owner,
+        "Opening another file will replace the current edit. Any unexported changes will be lost. Continue?",
+        "Open another file",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
     CancellationTokenSource? job;
     Bitmap? raw,processed;
     bool refreshing,dirty=true,closeAfter;
     CrtSettings? renderedSettings;
     public CrtForm(bool testing=false)
     {
-        this.testing=testing;Text="Capture & Release · Video tools · 0.4.0 beta 1";Font=new Font("Segoe UI",9.5f);BackColor=Color.FromArgb(247,249,251);
+        DisplayLayout.Begin(this);
+        this.testing=testing;Text="Capture & Release · Edit video · 1.0.0";Font=new Font("Segoe UI",9.5f);BackColor=Color.FromArgb(247,249,251);
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)??SystemIcons.Application;
         StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(1220,850);MinimumSize=new Size(1000,720);
-        var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=4};
-        root.RowStyles.Add(new(SizeType.Absolute,94));root.RowStyles.Add(new(SizeType.Percent,100));root.RowStyles.Add(new(SizeType.Absolute,58));root.RowStyles.Add(new(SizeType.Absolute,98));Controls.Add(root);
-        var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0)};
-        top.RowStyles.Add(new(SizeType.Absolute,48));top.RowStyles.Add(new(SizeType.Absolute,42));
-        var heading=new FlowLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),WrapContents=false};
-        heading.Controls.Add(new Label{Text="Video tools",Font=new Font("Segoe UI",20,FontStyle.Bold),ForeColor=Color.FromArgb(34,107,87),AutoSize=true,Margin=new Padding(0,0,18,0)});
-        heading.Controls.Add(new Label{Text="Edit your video. Shape its look and sound. Save a separate copy.",AutoSize=true,ForeColor=Color.FromArgb(90,100,112),Margin=new Padding(0,15,0,0)});
-        var sourceRow=new FlowLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),WrapContents=false};sourceRow.Controls.AddRange(new Control[]{open,file});
-        var timeLabel=new Label{Text="Preview time (s)",AutoSize=true,Padding=new Padding(0,9,2,0)};
-        var frameRow=new FlowLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),WrapContents=false};seconds.Margin=new Padding(3,8,8,0);frameRow.Controls.AddRange(new Control[]{timeLabel,seconds,update});
-        help.SetToolTip(seconds,"Choose a preview position. Use the Trim tab to set the section to keep.");help.SetToolTip(timeLabel,"Preview time alone does not set a trim boundary.");
-        top.Controls.Add(heading,0,0);top.Controls.Add(sourceRow,0,1);root.Controls.Add(top,0,0);
+        var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,12),ColumnCount=1,RowCount=5};
+        root.ColumnStyles.Add(new(SizeType.Percent,100));
+        foreach(int h in new[]{54,0,0,50,46})root.RowStyles.Add(new(SizeType.Absolute,h));
+        root.RowStyles[1].SizeType=SizeType.Percent;root.RowStyles[1].Height=100;Controls.Add(root);
+        var heading=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=Padding.Empty,RowCount=1,ColumnCount=4,Padding=new Padding(0,0,0,5)};
+        foreach(int i in new[]{0,1,2})heading.ColumnStyles.Add(new(SizeType.AutoSize));
+        heading.ColumnStyles.Add(new(SizeType.Percent,100));
+        StyleButton(home,false);
+        home.Click+=(_,_)=>HomeRequested?.Invoke();
+        home.Anchor=open.Anchor=AnchorStyles.Left;
+        heading.Controls.Add(home,0,0);
+        heading.Controls.Add(new Label{Text="Edit video",Font=new Font("Segoe UI",18,FontStyle.Bold),ForeColor=Color.FromArgb(34,107,87),AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(6,0,18,0)},1,0);
+        heading.Controls.Add(open,2,0);
+        file.Dock=DockStyle.Fill;file.AutoSize=false;file.UseMnemonic=false;file.Margin=new Padding(10,0,5,0);
+        file.Text="Drop a video or image here to get started.";
+        heading.Controls.Add(file,3,0);root.Controls.Add(heading,0,0);
         var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=new Padding(0)};
         body.ColumnStyles.Add(new(SizeType.Percent,100));body.ColumnStyles.Add(new(SizeType.Absolute,410));
         viewport.BorderStyle=BorderStyle.FixedSingle;controls.BackColor=Color.White;controls.BorderStyle=BorderStyle.FixedSingle;
-        var editor=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0)};editor.RowStyles.Add(new(SizeType.Percent,100));editor.RowStyles.Add(new(SizeType.Absolute,94));editor.Controls.Add(toolTabs,0,0);editor.Controls.Add(frameRow,0,1);InitializePlayback(frameRow);
-        viewport.Controls.Add(picture);body.Controls.Add(viewport,0,0);body.Controls.Add(editor,1,0);root.Controls.Add(body,0,1);
+        viewport.Controls.Add(picture);
+        StyleButton(chooseFirst,true);
+        picture.Controls.Add(chooseFirst);
+        picture.Resize+=(_,_)=>chooseFirst.Location=new Point((picture.ClientSize.Width-chooseFirst.Width)/2,(picture.ClientSize.Height-chooseFirst.Height)/2);
+        chooseFirst.Click+=(_,_)=>open.PerformClick();
+        FileDrop.Enable(this,()=>job==null,async path=>{
+            if(IsCurrentFile(path))return;
+            if(!HasSource||ConfirmReplacement(this))await OpenAsync(path);
+        });
+        body.RowStyles.Add(new(SizeType.Percent,100));
+        previewStack.ColumnStyles.Add(new(SizeType.Percent,100));
+        previewStack.RowCount=3;
+        previewStack.RowStyles.Add(new(SizeType.Absolute,48));
+        previewStack.RowStyles.Add(new(SizeType.Percent,100));
+        previewStack.RowStyles.Add(new(SizeType.Absolute,0));
+        timeline.Visible=false;
+        InitializePreviewViews();
+        previewStack.Controls.Add(viewport,0,1);
+        previewStack.Controls.Add(timeline,0,2);
+        body.Controls.Add(previewStack,0,0);body.Controls.Add(toolTabs,1,0);root.Controls.Add(body,0,1);
         controls.Controls.Add(new Label{Text="CRT controls",Font=new Font(Font,FontStyle.Bold),AutoSize=true,Margin=new Padding(8)});
         var presets=new FlowLayoutPanel{Width=345,Height=46,WrapContents=false};
         var reset=new Button{Text="Defaults (flat)",AutoSize=true};var dos=new Button{Text="DOS 320×200",AutoSize=true};
         presets.Controls.AddRange(new Control[]{reset,dos});controls.Controls.Add(presets);
         var match=new Button{Name="matchPicturePreset",Text="Match this picture",AutoSize=true};StyleButton(match,false);controls.Controls.Add(match);controls.Controls.Add(sourcePresetHint);
-        help.SetToolTip(match,"Optional mild CRT preset based on the current crop/output size and aspect ratio. Keeps curvature on/off, resets the other CRT controls. Nothing is applied automatically.");
+        help.SetToolTip(match,"Optional mild CRT preset based on the current crop/output size and aspect ratio. Enables smoothing, keeps curvature on/off and resets the other CRT controls. Nothing is applied automatically.");
         match.Click+=(_,_)=>{try{if(source==null)throw new ArgumentException("Open a source first.");var size=ReadEditOptions().Dimensions(source.Width,source.Height);ApplySettings(CrtPresets.MatchPicture(size.Width,size.Height,settings.Enabled("curvature")));status.Text=$"Matched {size.Width} × {size.Height} · {CrtPresets.Aspect(size.Width,size.Height)}. Update or play a sample to judge the look.";}catch(Exception e){Error(e.Message);}};
         reset.Click+=(_,_)=>ApplySettings(new CrtSettings());
         dos.Click+=(_,_)=>{var s=new CrtSettings();foreach(var f in CrtSettings.Fields.Where(f=>f.Key=="sourceSize"))s.Set(f,f.Index==0?320:200);ApplySettings(s);};
+        controls.Controls.Add(smoothRaster);
+        help.SetToolTip(smoothRaster,"Soften stair steps and reduce interference from dense scanlines and phosphor stripes. Turn off for the original CRT look.");
+        smoothRaster.CheckedChanged+=(_,_)=>{if(!refreshing){settings.SmoothRaster=smoothRaster.Checked;Changed();}};
         AddGroup("curvature","Curvature",new[]{"curvatureAmount","curvatureScale"});
         AddGroup("softening","Softening",new[]{"softeningRadius","softeningStrength"});
         AddGroup("scanlines","Scanlines",new[]{"scanlineCount","scanlineStrength"});
@@ -73,27 +108,24 @@ public sealed partial class CrtForm : Form
         AdvancedSection("Scanline edge fade","Shapes the dark edges of each scanline, not an animation. Positions run from 0 at the line centre to 0.5 at its edge. A lower start widens the darkened band. Defaults: 0.30 / 0.50; usually adjust Strength instead.",f=>f.Key.StartsWith("scanlineFade"));
         controls.Controls.Add(advancedBox);advanced.CheckedChanged+=(_,_)=>advancedBox.Visible=advanced.Checked;
         var files=new FlowLayoutPanel{Width=345,Height=46,WrapContents=false};var loadSettings=new Button{Text="Load CRT settings…",AutoSize=true};var saveSettings=new Button{Text="Save CRT settings…",AutoSize=true};files.Controls.AddRange(new Control[]{loadSettings,saveSettings});controls.Controls.Add(files);
-        exportEncoder.Items.AddRange(new object[]{"CPU encoding","NVIDIA encoding"});exportEncoder.SelectedIndex=0;
-        help.SetToolTip(exportEncoder,"Selects the H.264 encoder. Original + CPU needs no Vulkan. CRT requires Vulkan; NVIDIA encoding requires supported NVIDIA hardware. Quality and size are under Export.");
-        help.SetToolTip(export,"Exports the range chosen under Trim, with the completed preview's filter. Whole-video AAC can be copied; trimming encodes audio to AAC for accurate boundaries.");
-        original.Margin=new Padding(3,14,10,0);actual.Margin=new Padding(3,14,14,0);exportEncoder.Margin=new Padding(16,8,6,0);
-        var bottom=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(0,8,0,0),WrapContents=false};bottom.Controls.AddRange(new Control[]{original,actual,save,exportEncoder,export});root.Controls.Add(bottom,0,2);
-        var footer=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,ColumnCount=1};footer.RowStyles.Add(new(SizeType.Absolute,22));footer.RowStyles.Add(new(SizeType.Absolute,42));footer.RowStyles.Add(new(SizeType.Percent,100));
-        var operation=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0)};operation.ColumnStyles.Add(new(SizeType.Percent,100));operation.ColumnStyles.Add(new(SizeType.Absolute,140));
-        exportProgress.Dock=DockStyle.None;exportProgress.Anchor=AnchorStyles.Left|AnchorStyles.Right;exportProgress.Height=12;cancel.Anchor=AnchorStyles.Right;operation.Controls.Add(exportProgress,0,0);operation.Controls.Add(cancel,1,0);
-        footer.Controls.Add(dimensions,0,0);footer.Controls.Add(operation,0,1);footer.Controls.Add(status,0,2);root.Controls.Add(footer,0,3);
+        exportEncoder.Items.AddRange(new object[]{"CPU · software","NVIDIA GPU"});exportEncoder.SelectedIndex=0;
+        help.SetToolTip(exportEncoder,"Selects the H.264 encoder. Original + CPU needs no Vulkan. CRT, palettes, grain and VHS use Vulkan. NVIDIA encoding requires supported NVIDIA hardware. Quality and size are under Export.");
+        help.SetToolTip(export,"Applies any pending picture edits, then exports the range chosen under Trim. Whole-video AAC can be copied; trimming encodes audio to AAC for accurate boundaries.");
+        InitializeEditorFooter(root);
         dimensions.ForeColor=Color.FromArgb(90,100,112);dimensions.Font=new Font("Segoe UI",9);
         foreach(var button in new[]{open,update,cancel,save,export,reset,dos,loadSettings,saveSettings})StyleButton(button,button==export);
         export.EnabledChanged+=(_,_)=>StyleButton(export,true);
-        open.Click+=async(_,_)=>{using var picker=new OpenFileDialog{Title="Open an SDR image or recording",Filter="Images and recordings|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.mp4;*.mkv;*.mov;*.avi;*.webm|All files|*.*"};if(picker.ShowDialog(this)==DialogResult.OK)await OpenAsync(picker.FileName);};
+        open.Click+=async(_,_)=>{using var picker=new OpenFileDialog{Title="Open an SDR image or recording",Filter="Images and recordings|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.mp4;*.mkv;*.mov;*.avi;*.webm|All files|*.*"};if(picker.ShowDialog(this)==DialogResult.OK&&(!HasSource||ConfirmReplacement(this)))await OpenAsync(picker.FileName);};
         update.Click+=async(_,_)=>await UpdateAsync();cancel.Click+=(_,_)=>job?.Cancel();
         seconds.ValueChanged+=(_,_)=>Changed();original.CheckedChanged+=(_,_)=>Display();actual.CheckedChanged+=(_,_)=>Display();
         save.Click+=(_,_)=>SavePng();
-        export.Click+=async(_,_)=>{if(source==null||source.Still)return;string suffix=(HasTrim?"-clip":"")+(renderedFilter==VideoFilterKind.Crt?"-CRT":"");if(suffix.Length==0)suffix="-copy";using var picker=new SaveFileDialog{Title="Export a separate copy",Filter="MP4 video|*.mp4",InitialDirectory=Path.GetDirectoryName(source.Path),FileName=Path.GetFileNameWithoutExtension(source.Path)+suffix+".mp4",OverwritePrompt=false};if(picker.ShowDialog(this)==DialogResult.OK)await ExportToAsync(picker.FileName);};
+        export.Click+=async(_,_)=>{if(source==null||source.Still||!await PrepareExportAsync())return;string suffix=(HasTrim?"-clip":"")+VideoEffects.Suffix(renderedFilter)+GridSuffix;if(suffix.Length==0)suffix="-copy";using var picker=new SaveFileDialog{Title="Export a separate copy",Filter="MP4 video|*.mp4",InitialDirectory=Path.GetDirectoryName(source.Path),FileName=Path.GetFileNameWithoutExtension(source.Path)+suffix+".mp4",OverwritePrompt=false};if(picker.ShowDialog(this)==DialogResult.OK)await ExportToAsync(picker.FileName);};
         loadSettings.Click+=(_,_)=>{using var picker=new OpenFileDialog{Filter="CRT settings|*.json"};if(picker.ShowDialog(this)==DialogResult.OK)try{ApplySettings(CrtSettings.Parse(File.ReadAllText(picker.FileName)));}catch(Exception e){Error(e.Message);}};
         saveSettings.Click+=(_,_)=>{try{settings.Validate();using var picker=new SaveFileDialog{Filter="CRT settings|*.json",FileName="crt-settings.json",OverwritePrompt=false};if(picker.ShowDialog(this)==DialogResult.OK){using var stream=new FileStream(picker.FileName,FileMode.CreateNew);using var writer=new StreamWriter(stream);writer.Write(settings.Json());status.Text="Settings saved.";}}catch(Exception e){Error(e.Message);}};
-        FormClosing+=(_,e)=>{if(job!=null){e.Cancel=true;closeAfter=true;job.Cancel();}else{picture.Image=null;raw?.Dispose();processed?.Dispose();help.Dispose();}};
+        FormClosing+=(_,e)=>{if(job!=null){e.Cancel=true;closeAfter=true;job.Cancel();}};
+        Disposed+=(_,_)=>{raw?.Dispose();processed?.Dispose();help.Dispose();};
         Sync();InitializeVideoTools();InitializeEditing();SetBusy(false);
+        DisplayLayout.Finish(this,root,new Size(980,644));
     }
     static void StyleButton(Button button,bool primary)
     {
@@ -133,14 +165,26 @@ public sealed partial class CrtForm : Form
     void Sync()
     {
         refreshing=true;
+        smoothRaster.Checked=settings.SmoothRaster;
         foreach(var pair in effects){pair.Value.Checked=settings.Enabled(pair.Key);foreach(var row in effectRows[pair.Key])row.Enabled=pair.Value.Checked;}
         foreach(var (field,number,slider) in fields){double value=settings.Number(field);number.Value=(decimal)value*(field.Key=="contentRect"?100:1);slider.Value=Math.Clamp((int)Math.Round((value-field.Minimum)/(field.Maximum-field.Minimum)*1000),0,1000);}
         refreshing=false;
     }
     void ApplySettings(CrtSettings value){settings=value.Clone();Sync();filterChoice.SelectedIndex=1;toolTabs.SelectedTab=filtersPage;Changed();}
-    void Changed(){if(refreshing)return;dirty=true;save.Enabled=false;export.Enabled=false;status.ForeColor=Color.FromArgb(76,86,99);status.Text=source==null?"Choose a source to preview this filter.":"Settings changed — press Update preview to apply.";}
+    const string PendingPreview="Preview out of date. Export will apply your latest edits.";
+    void Changed()
+    {
+        if(refreshing)return;
+        dirty=true;
+        RefreshViewHeading();
+        save.Enabled=false;
+        export.Enabled=job==null && ValidEditOptions();
+        status.ForeColor=Color.FromArgb(76,86,99);
+        status.Text=source==null?"Choose a source to preview this filter.":
+            source.Still?"Update the preview before saving this image.":PendingPreview;
+    }
     void Error(string text){status.ForeColor=Color.Firebrick;status.Text=text;help.SetToolTip(status,text);}
-    void SetBusy(bool value){open.Enabled=!value;update.Enabled=!value&&source!=null;seconds.Enabled=!value&&source?.Still==false;controls.Enabled=!value;filterChoice.Enabled=!value;trimPanel.Enabled=!value&&source?.Still==false&&source.Duration>0;cancel.Enabled=value;if(!value)cancel.Text="Cancel";save.Enabled=!value&&!dirty&&processed!=null;export.Enabled=!value&&!dirty&&renderedSettings!=null&&source?.Still==false&&ValidSelection()&&ValidEditOptions();exportEncoder.Enabled=!value;SetEditingBusy(value);}
+    void SetBusy(bool value){cancel.Visible=value;original.Enabled=resultView.Enabled=!value && raw!=null;home.Enabled=!value;chooseFirst.Visible=source==null;chooseFirst.Enabled=!value;open.Enabled=!value;update.Enabled=!value&&source!=null;seconds.Enabled=!value&&source?.Still==false;controls.Enabled=!value;tubePanel.Enabled=filmPanel.Enabled=tapePanel.Enabled=pixelPanel.Enabled=filterChoice.Enabled=palettePanel.Enabled=!value;timeline.Enabled=trimPanel.Enabled=!value&&source?.Still==false&&source.Duration>0;cancel.Enabled=value;if(!value)cancel.Text="Cancel";save.Enabled=!value&&!dirty&&processed!=null;export.Enabled=!value&&ValidEditOptions();exportEncoder.Enabled=!value;SetEditingBusy(value);}
     public async Task<bool> OpenAsync(string path)
     {
         if(job!=null)return false;job=new();SetBusy(true);exportProgress.Visible=false;status.Text="Reading source…";
@@ -155,7 +199,7 @@ public sealed partial class CrtForm : Form
     public async Task<bool> UpdateAsync()
     {
         if(job!=null||source==null)return false;
-        CrtSettings snapshot;var selectedFilter=(VideoFilterKind)filterChoice.SelectedIndex;VideoEditOptions edit;
+        CrtSettings snapshot;var selectedFilter=SelectedEffect;VideoEditOptions edit;
         try{snapshot=selectedFilter==VideoFilterKind.Crt?settings.Clone():new CrtSettings();snapshot.Validate();edit=ReadEditOptions();edit.Dimensions(source.Width,source.Height);}catch(Exception e){Error(e.Message);return false;}
         StopCropSelection();
         var selected=source;double time=(double)seconds.Value;
@@ -164,20 +208,30 @@ public sealed partial class CrtForm : Form
         Bitmap? nextRaw=null,nextProcessed=null;
         try{
             string input=Path.Combine(work,"source.png"),output=Path.Combine(work,"processed.png");
-            await CrtRenderer.ExtractAsync(selected,time,input,job.Token);
-            status.Text=selectedFilter==VideoFilterKind.Crt?"Rendering CRT with Vulkan…":"Applying picture edits…";await CrtRenderer.RenderEditedAsync(input,output,selected,snapshot,selectedFilter,edit,work,job.Token);
+            if(IsAnalog && !selected.Still){
+                await CrtRenderer.AnalogPreviewAsync(selected,time,input,output,snapshot,selectedFilter,edit,work,job.Token);
+            }else{
+                await CrtRenderer.ExtractAsync(selected,time,input,job.Token);
+                status.Text=selectedFilter==VideoFilterKind.Original?"Applying picture edits…":$"Rendering {VideoEffects.Name(selectedFilter)}…";await CrtRenderer.RenderEditedAsync(input,output,selected,snapshot,selectedFilter,edit,work,job.Token);
+            }
             job.Token.ThrowIfCancellationRequested();
             nextRaw=CrtRenderer.ReadBitmap(input);nextProcessed=CrtRenderer.ReadBitmap(output);
             picture.Image=null;raw?.Dispose();processed?.Dispose();raw=nextRaw;processed=nextProcessed;nextRaw=null;nextProcessed=null;
-            renderedSettings=snapshot;renderedFilter=selectedFilter;dirty=false;Display();dimensions.Text=$"{processed.Width} × {processed.Height} output · {(selectedFilter==VideoFilterKind.Crt?"CRT":"Original / no effects")} · source {selected.Width} × {selected.Height}";
-            status.Text=selected.Still?"Preview ready. Save a separate frame PNG.":"Preview ready. Picture edits are shown; audio changes apply on export.";status.ForeColor=Color.FromArgb(42,92,78);help.SetToolTip(status,"");if(!selected.Still){try{var range=Selection();edit.Dimensions(selected.Width,selected.Height,true);ReadEditOptions().Audio!.Validate(range.Duration,selected.AudioCodecs.Length);}catch(Exception e){Error(e.Message);}}return true;
+            renderedSettings=snapshot;renderedFilter=selectedFilter;dirty=false;Display();
+            status.Text=selected.Still?"Preview ready. Save a separate frame PNG.":"Preview ready. Export saves a separate MP4.";status.ForeColor=Color.FromArgb(42,92,78);help.SetToolTip(status,"");if(!selected.Still){try{var range=Selection();edit.Dimensions(selected.Width,selected.Height,true);ReadEditOptions().Audio!.Validate(range.Duration,selected.AudioCodecs.Length);}catch(Exception e){Error(e.Message);}}return true;
         }catch(OperationCanceledException){status.Text="Preview cancelled. The previous completed preview is retained.";return false;}
         catch(Exception e){Error(e.Message);return false;}
         finally{nextRaw?.Dispose();nextProcessed?.Dispose();job.Dispose();job=null;SetBusy(false);try{Directory.Delete(work,true);}catch{}if(closeAfter)BeginInvoke((Action)Close);}
     }
+    async Task<bool> PrepareExportAsync()
+    {
+        if(job!=null || source==null || source.Still || !ValidEditOptions())return false;
+        if(dirty && !await UpdateAsync())return false;
+        return !closeAfter && !dirty && renderedSettings!=null && ValidEditOptions();
+    }
     internal async Task<bool> ExportToAsync(string path)
     {
-        if(job!=null||source==null||source.Still||dirty||renderedSettings==null)return false;
+        if(!await PrepareExportAsync() || source==null || renderedSettings==null)return false;
         var selected=source;var snapshot=renderedSettings.Clone();string encoder=exportEncoder.SelectedIndex==1?"h264_nvenc":"libx264";
         TrimSelection range;try{range=Selection();}catch(Exception e){Error(e.Message);return false;}var selectedFilter=renderedFilter;
         job=new();SetBusy(true);cancel.Text="Cancel export";exportProgress.Value=0;exportProgress.Visible=true;status.ForeColor=Color.FromArgb(76,86,99);status.Text="Exporting: "+range.Summary;
@@ -195,16 +249,18 @@ public sealed partial class CrtForm : Form
     }
     void Display()
     {
-        var image=original.Checked||CropOverview?raw:processed;picture.Image=image;
+        var image=original.Checked?raw:processed;
+        picture.FilterDownscale=!original.Checked && renderedFilter==VideoFilterKind.Tube;
+        picture.Image=image;RefreshViewHeading();
         if(actual.Checked){var offset=viewport.AutoScrollPosition;picture.Dock=DockStyle.None;picture.SizeMode=PictureBoxSizeMode.Normal;picture.Size=image?.Size??Size.Empty;viewport.AutoScrollMinSize=image?.Size??Size.Empty;picture.Location=offset;}
         else{viewport.AutoScrollMinSize=Size.Empty;viewport.AutoScrollPosition=Point.Empty;picture.Dock=DockStyle.Fill;picture.SizeMode=PictureBoxSizeMode.Zoom;}
     }
     void SavePng()
     {
         if(processed==null||dirty||job!=null)return;
-        using var picker=new SaveFileDialog{Filter="PNG image|*.png",InitialDirectory=Path.GetDirectoryName(source!.Path),FileName=Path.GetFileNameWithoutExtension(source.Path)+(renderedFilter==VideoFilterKind.Crt?"-CRT":"-frame")+".png",OverwritePrompt=false};
+        using var picker=new SaveFileDialog{Filter="PNG image|*.png",InitialDirectory=FrameDirectory.Initial(source!.Path),FileName=Path.GetFileNameWithoutExtension(source.Path)+(renderedFilter==VideoFilterKind.Original?"-frame"+GridSuffix:VideoEffects.Suffix(renderedFilter)+GridSuffix)+".png",OverwritePrompt=false};
         if(picker.ShowDialog(this)!=DialogResult.OK)return;
-        try{string path=SaveCompletedPreview(picker.FileName,autoRename:true);status.Text="Saved: "+Path.GetFileName(path)+(Path.GetFullPath(picker.FileName).Equals(path,StringComparison.OrdinalIgnoreCase)?"":" · name numbered to avoid replacing a file");help.SetToolTip(status,path);}catch(Exception e){Error(e.Message);}
+        try{string path=SaveCompletedPreview(picker.FileName,autoRename:true);FrameDirectory.Remember(path);status.Text="Saved: "+Path.GetFileName(path)+(Path.GetFullPath(picker.FileName).Equals(path,StringComparison.OrdinalIgnoreCase)?"":" · name numbered to avoid replacing a file");help.SetToolTip(status,path);}catch(Exception e){Error(e.Message);}
     }
     internal string SaveCompletedPreview(string path,bool autoRename=false)
     {
